@@ -1,58 +1,51 @@
 #!/bin/bash
-# run_ovis2_5_lora_mt.sh — Single-Adapter LoRA multitask SFT
-# Now with explicit GPU selection support:
-#   1) env:   GPUS=0,1 ./run_ovis2_5_lora_mt.sh
-#   2) arg:   ./run_ovis2_5_lora_mt.sh --gpus 0,2,3
-#   3) manual: CUDA_VISIBLE_DEVICES=0,1 ./run_ovis2_5_lora_mt.sh
 set -euo pipefail
 
-# -------- GPU selection --------
+# -------- Resolve paths (make it wrapper-agnostic) --------
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+OVIS_ROOT="$(realpath "${SCRIPT_DIR}/..")"               # third_party/ovis
+WRAPPER_ROOT="$(realpath "${OVIS_ROOT}/../..")"          # deep-chal-ovis
+TRAIN_PY="${OVIS_ROOT}/ovis/train/train.py"
+DEEPSPEED_CFG="${DEEPSPEED_CFG:-zero3_cp.json}"
+DEEPSPEED_CFG_PATH="${OVIS_ROOT}/scripts/zero_configs/${DEEPSPEED_CFG}"
+
+# Ensure imports work from both wrapper and submodule
+export PYTHONPATH="${WRAPPER_ROOT}:${OVIS_ROOT}:${PYTHONPATH:-}"
+
+# -------- GPU selection (as you had) --------
 GPUS_ENV="${GPUS:-}"
 GPUS_ARG=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --gpus)
-      GPUS_ARG="$2"; shift 2;;
-    --gpus=*)
-      GPUS_ARG="${1#*=}"; shift;;
-    *)
-      # ignore unknown args for now
-      shift;;
+    --gpus)   GPUS_ARG="$2"; shift 2;;
+    --gpus=*) GPUS_ARG="${1#*=}"; shift;;
+    *) shift;;
   esac
 done
-
 if [[ -n "$GPUS_ARG" ]]; then
   export CUDA_VISIBLE_DEVICES="$GPUS_ARG"
 elif [[ -n "$GPUS_ENV" ]]; then
   export CUDA_VISIBLE_DEVICES="$GPUS_ENV"
-# else: respect existing CUDA_VISIBLE_DEVICES as-is (or all GPUs if unset)
 fi
 
-# Derive world size from CUDA_VISIBLE_DEVICES (fallback 1)
+# Derive nproc from CUDA_VISIBLE_DEVICES
 NPROC=${NPROC_PER_NODE:-$(python - <<'PY'
 import os
 s=os.environ.get("CUDA_VISIBLE_DEVICES")
 print(len(s.split(',')) if s else 1)
 PY
 )}
-
 echo "[GPU] CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-'(all)'}; nproc_per_node=${NPROC}"
 
-# -------- Core configs --------
+# -------- Core configs (same as yours; only DS path fixed) --------
 EXPNAME="${0##*/}"; EXPNAME="${EXPNAME%.sh}"
 MODEL="AIDC-AI/Ovis2.5-9B"
-
-# IMPORTANT: Your dataset key must exist in Ovis datainfo registry for 'ovis2_5_sft_datainfo'.
-# DATA_INFO_VERSION="ovis2_5_sft_datainfo"
 DATA_INFO_VERSION="datainfo"
 DATA_NAME="my_dataset_train"
-
-OUT="./checkpoints/${EXPNAME}"
-# DEEPSPEED_CFG="zero2_cp.json"   # zero{0..3}_cp.json available
-DEEPSPEED_CFG="zero3_cp.json"   # zero{0..3}_cp.json available
+OUT="${WRAPPER_ROOT}/third_party/ovis/checkpoints/${EXPNAME}"
 USE_LORA=1
 
-CMDARG="--deepspeed scripts/zero_configs/${DEEPSPEED_CFG} \
+CMDARG="--deepspeed ${DEEPSPEED_CFG_PATH} \
   --stage 3 \
   --data_info_version ${DATA_INFO_VERSION} \
   --data_name ${DATA_NAME} \
@@ -90,12 +83,16 @@ CMDARG="--deepspeed scripts/zero_configs/${DEEPSPEED_CFG} \
   --run_name ${EXPNAME}"
 
 if [[ "${USE_LORA}" == "1" ]]; then
-  CMDARG="${CMDARG} \
-  --train_modules lora"
+  CMDARG="${CMDARG} --train_modules lora"
 else
   CMDARG="${CMDARG} --train_modules all --learning_rate 2e-5"
 fi
 
 echo "Training args:"
-echo "$CMDARG"
-torchrun --nproc_per_node=${NPROC} ovis/train/train.py $CMDARG
+echo "${CMDARG}"
+
+# (선택) 통신 충돌 방지
+export MASTER_PORT=${MASTER_PORT:-29541}
+
+# Final launch (note: use absolute TRAIN_PY)
+torchrun --nproc_per_node=${NPROC} "${TRAIN_PY}" ${CMDARG}

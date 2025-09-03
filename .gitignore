@@ -4,4 +4,4 @@ __pycache__/
 *.args
 
 
-/checkpoints
+/checkpoints/*
