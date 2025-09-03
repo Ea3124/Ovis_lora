@@ -24,8 +24,9 @@ model = Ovis.from_pretrained(
     device_map="cuda"
 ).eval()
 
-prompt = "<image>\nDescribe this image in detail."
-images = [Image.open("/path/to/image1.jpg")]
+prompt = "<image>\nWhat is word in this image?"
+# images = [Image.open("/path/to/image1.jpg")]
+images = [Image.open("/home/undergrad/ovis/example/e2k_warning.png")]
 
 # Run chat
 response, thinking, _ = model.chat(

@@ -97,15 +97,59 @@ class MultimodalDataset(Dataset):
         else:
             return None, RuntimeError(f"missing `video_frames` and `video` in sample: {json.dumps(sample)}")
         
-    def truncate_inputs(
-        self, input_ids, pixel_values, grid_thws, labels, max_length
-    ):
-        input_ids = input_ids[0, :max_length]
-        labels = labels[0, :max_length]
-        if input_ids[-1] in (VISUAL_ATOM_ID, INDICATOR_IDS[0], INDICATOR_IDS[2]):  # incomplete visual input
+    # def truncate_inputs(
+    #     self, input_ids, pixel_values, grid_thws, labels, max_length
+    # ):
+    #     input_ids = input_ids[0, :max_length]
+    #     labels = labels[0, :max_length]
+    #     if input_ids[-1] in (VISUAL_ATOM_ID, INDICATOR_IDS[0], INDICATOR_IDS[2]):  # incomplete visual input
+    #         last_text_id_pos = (input_ids >= 0).nonzero()[-1].item() + 1
+    #         input_ids = input_ids[:last_text_id_pos]
+    #         labels = labels[:last_text_id_pos]
+    #     num_visual_atom = torch.eq(input_ids, VISUAL_ATOM_ID).sum().item()
+    #     if num_visual_atom > 0:
+    #         vit = self.model.visual_tokenizer.vit
+    #         ratio = vit.config.temporal_patch_size * vit.config.hidden_stride ** 2
+    #         cumsum_patches = grid_thws.prod(dim=1).cumsum(dim=0)
+    #         last_grid_index = (cumsum_patches // ratio == num_visual_atom).nonzero().item()
+    #         pixel_values = pixel_values[:cumsum_patches[last_grid_index]]
+    #         grid_thws = grid_thws[:last_grid_index+1]
+    #     else:
+    #         pixel_values, grid_thws = None, None
+
+    #     return input_ids, pixel_values, grid_thws, labels
+
+    def truncate_inputs(self, input_ids, pixel_values, grid_thws, labels, max_length):
+        # input_ids, labels: (1, L)
+        ids = input_ids[0]
+        labs = labels[0]
+        L = ids.size(0)
+
+        if L <= max_length:
+            # 기존 마무리 보정 로직 그대로...
+            input_ids = ids
+            labels = labs
+        else:
+            label_mask = (labs != IGNORE_ID)
+            if label_mask.any():
+                # 라벨의 마지막 인덱스를 창 안에 넣도록 오른쪽 정렬
+                last_lbl = torch.nonzero(label_mask, as_tuple=False)[-1].item()
+                start = max(0, last_lbl - (max_length - 1))
+                end = start + max_length
+                input_ids = ids[start:end]
+                labels = labs[start:end]
+            else:
+                # 라벨이 원래도 없다면 기존처럼 앞에서 자름
+                input_ids = ids[:max_length]
+                labels = labs[:max_length]
+
+        # (중요) 잘라낸 끝이 시각 블록 중간이면 텍스트 마지막 위치로 당겨 정리
+        if input_ids[-1] in (VISUAL_ATOM_ID, INDICATOR_IDS[0], INDICATOR_IDS[2]):
             last_text_id_pos = (input_ids >= 0).nonzero()[-1].item() + 1
             input_ids = input_ids[:last_text_id_pos]
             labels = labels[:last_text_id_pos]
+
+        # 픽셀/그리드도 텍스트 길이에 맞춰 기존 로직으로 줄여주기
         num_visual_atom = torch.eq(input_ids, VISUAL_ATOM_ID).sum().item()
         if num_visual_atom > 0:
             vit = self.model.visual_tokenizer.vit
@@ -118,6 +162,7 @@ class MultimodalDataset(Dataset):
             pixel_values, grid_thws = None, None
 
         return input_ids, pixel_values, grid_thws, labels
+
 
 
 class DataCollatorForMultimodalDataset:
